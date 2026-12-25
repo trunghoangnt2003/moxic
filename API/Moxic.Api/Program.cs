@@ -41,7 +41,8 @@ builder.Services.ConfigureApplicationCookie(options =>
     
     // Báº¯t buá»™c cáº¥u hÃ¬nh nÃ y Ä‘á»ƒ cookie cÃ³ thá»ƒ bay qua bay láº¡i giá»¯a port 3001/3002 vÃ  port 8080 trÃªn IP Public
     options.Cookie.SameSite = SameSiteMode.Lax; 
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest; // SameSite = None thÃ¬ báº¯t buá»™c pháº£i Ä‘i kÃ¨m Secure (HTTPS/SSL)
+    // Admin cookie only ever travels over HTTPS in production (TLS ends at Caddy; forwarded headers make the request HTTPS).
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment() ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
     options.Cookie.HttpOnly = true; 
     options.Cookie.Name = "MoxicAuthCookie";
 
@@ -371,15 +372,25 @@ using (var scope = app.Services.CreateScope())
 
         // Khá»Ÿi táº¡o User Admin máº·c Ä‘á»‹nh
         var userManager = services.GetRequiredService<UserManager<IdentityUser>>();
-        var adminEmail = "admin@moxic.com";
-        if (await userManager.FindByEmailAsync(adminEmail) == null)
+        // The first admin's password comes from Admin:InitialPassword (env Admin__InitialPassword); only local development
+        // falls back to the old default. In production nothing is created without it.
+        var adminEmail = app.Configuration["Admin:Email"] ?? "admin@moxic.com";
+        const string devDefaultPassword = "Admin@123";
+        var initialPassword = app.Configuration["Admin:InitialPassword"] is { Length: > 0 } p ? p
+            : app.Environment.IsDevelopment() ? devDefaultPassword : null;
+        var existingAdmin = await userManager.FindByEmailAsync(adminEmail);
+        if (existingAdmin == null && initialPassword != null)
         {
             var admin = new IdentityUser { UserName = adminEmail, Email = adminEmail };
-            var result = await userManager.CreateAsync(admin, "Admin@123");
+            var result = await userManager.CreateAsync(admin, initialPassword);
             if (result.Succeeded)
             {
                 await userManager.AddToRoleAsync(admin, "Admin");
             }
+        }
+        else if (existingAdmin != null && !app.Environment.IsDevelopment() && await userManager.CheckPasswordAsync(existingAdmin, devDefaultPassword))
+        {
+            app.Logger.LogCritical("SECURITY: admin account {Email} still uses the published default password — change it now", adminEmail);
         }
 
         // Seed cÃ¡c dá»¯ liá»‡u nghiá»‡p vá»¥
